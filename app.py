@@ -23,6 +23,7 @@ st.set_page_config(page_title="AI Document Assistant", page_icon="📄", layout=
 EMBEDDING_MODEL_NAME = "all-MiniLM-L6-v2"
 DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
 SUPPORTED_EXTENSIONS = (".pdf", ".docx", ".txt", ".md")
+MIN_RAW_SEMANTIC_SCORE = 0.25
 
 STOP_WORDS = {
     "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "has", "he",
@@ -31,6 +32,15 @@ STOP_WORDS = {
     "can", "could", "would", "should", "do", "does", "did", "this", "these",
     "those", "there", "their", "they", "them", "i", "me", "my", "you", "your",
 }
+
+NOT_FOUND_PHRASES = (
+    "not available in the provided documents",
+    "do not contain any information",
+    "does not contain any information",
+    "not mentioned in the provided documents",
+    "no information about",
+    "cannot answer this based on",
+)
 
 # ---------------------------------------------------------------------------
 # Cached Resources (loaded once across reruns)
@@ -127,7 +137,6 @@ def load_from_google_drive(url: str) -> List[Tuple[str, bytes]]:
     loaded_files: List[Tuple[str, bytes]] = []
     url = url.strip()
 
-    # Folder link
     if "/drive/folders/" in url or "folder" in url:
         with tempfile.TemporaryDirectory() as tmpdir:
             downloaded_paths = gdown.download_folder(
@@ -144,7 +153,6 @@ def load_from_google_drive(url: str) -> List[Tuple[str, bytes]]:
                         loaded_files.append((os.path.basename(path), f.read()))
         return loaded_files
 
-    # Single file link
     file_id_match = re.search(r"(?:/d/|id=)([a-zA-Z0-9_-]+)", url)
     if not file_id_match:
         raise ValueError("Could not find a valid Google Drive file or folder ID in the URL.")
@@ -207,7 +215,7 @@ def build_vector_index(
     embeddings = embeddings.astype("float32")
 
     dimension = embeddings.shape[1]
-    index = faiss.IndexFlatIP(dimension)  # Inner product on normalized vectors = cosine similarity
+    index = faiss.IndexFlatIP(dimension)
     index.add(embeddings)
     return embeddings, index
 
@@ -273,22 +281,35 @@ def hybrid_search(
     index: faiss.IndexFlatIP,
     top_k: int = 5,
     alpha: float = 0.65,
+    min_semantic_score: float = MIN_RAW_SEMANTIC_SCORE,
 ) -> List[Dict]:
     """
     Combine semantic (FAISS) and keyword search scores.
-    alpha controls the weight given to semantic search (1 - alpha for keyword).
+    Returns [] if no chunk meets the minimum semantic relevance threshold.
     """
-    sem_scores = _normalize_scores(semantic_search(query, model, index, len(chunks)))
-    kw_scores = _normalize_scores(keyword_search(query, chunks))
+    raw_sem_scores = semantic_search(query, model, index, len(chunks))
+    raw_kw_scores = keyword_search(query, chunks)
+
+    max_sem = max(raw_sem_scores.values(), default=0.0)
+    max_kw = max(raw_kw_scores.values(), default=0.0)
+    if max_sem < min_semantic_score and max_kw == 0.0:
+        return []
+
+    sem_scores = _normalize_scores(raw_sem_scores)
+    kw_scores = _normalize_scores(raw_kw_scores)
 
     combined = []
     for i, chunk in enumerate(chunks):
+        raw_s = raw_sem_scores.get(i, 0.0)
+        raw_k = raw_kw_scores.get(i, 0.0)
+        if raw_s < min_semantic_score and raw_k == 0.0:
+            continue
         final_score = alpha * sem_scores.get(i, 0.0) + (1 - alpha) * kw_scores.get(i, 0.0)
         combined.append({
             **chunk,
             "score": final_score,
-            "semantic_score": sem_scores.get(i, 0.0),
-            "keyword_score": kw_scores.get(i, 0.0),
+            "semantic_score": raw_s,
+            "keyword_score": raw_k,
         })
 
     combined.sort(key=lambda x: x["score"], reverse=True)
@@ -298,8 +319,17 @@ def hybrid_search(
 # ---------------------------------------------------------------------------
 # Groq Answer Generation
 # ---------------------------------------------------------------------------
+def is_answer_not_found(answer: str) -> bool:
+    """Detect whether the model indicated the information is missing from context."""
+    ans_lower = answer.lower()
+    return any(phrase in ans_lower for phrase in NOT_FOUND_PHRASES)
+
+
 def generate_answer(question: str, retrieved_chunks: List[Dict], model_name: str) -> str:
     """Ask Groq to answer strictly from the retrieved document context."""
+    if not retrieved_chunks:
+        return "The information is not available in the provided documents."
+
     client = get_groq_client()
 
     context_blocks = []
@@ -377,14 +407,28 @@ def process_and_index_files(files_data: List[Tuple[str, bytes]], chunk_size: int
     st.session_state["faiss_index"] = index
 
 
+def render_sources(sources: List[Dict], expanded: bool = True):
+    """Render retrieved source chunks only when relevant sources exist."""
+    if not sources:
+        return
+    with st.expander("Retrieved Sources", expanded=expanded):
+        for i, src in enumerate(sources, start=1):
+            page_label = f"Page {src['page']}" if src["page"] is not None else "N/A"
+            st.markdown(
+                f"**{i}. {src['filename']}** — {page_label} "
+                f"*(Hybrid: {src['score']:.2f} | Semantic: {src['semantic_score']:.2f} | Keyword: {src['keyword_score']:.2f})*"
+            )
+            st.code(src["text"], language=None)
+
+
 # ---------------------------------------------------------------------------
 # Streamlit UI
 # ---------------------------------------------------------------------------
-st.title(" AI Document Assistant")
+st.title("📄 AI Document Assistant")
 st.caption("Upload PDF, DOCX, TXT, or MD files (or load from Google Drive) and ask questions using hybrid search + Groq.")
 
 with st.sidebar:
-    st.header(" Settings")
+    st.header("⚙️ Settings")
     selected_model = st.selectbox(
         "Groq Model",
         options=[
@@ -398,9 +442,10 @@ with st.sidebar:
     chunk_overlap = st.slider("Chunk Overlap (chars)", 50, 400, 150, 25)
     top_k = st.slider("Top Retrieved Chunks", 1, 10, 4)
     alpha = st.slider("Semantic vs. Keyword Weight", 0.0, 1.0, 0.65, 0.05)
+    min_semantic_score = st.slider("Min Semantic Relevance", 0.0, 0.8, MIN_RAW_SEMANTIC_SCORE, 0.05)
 
     st.divider()
-    st.header(" Local Upload")
+    st.header("📂 Local Upload")
     uploaded_files = st.file_uploader(
         "Upload PDF, DOCX, TXT, or MD files",
         type=["pdf", "docx", "txt", "md"],
@@ -408,7 +453,7 @@ with st.sidebar:
     )
 
     st.divider()
-    st.header(" Google Drive")
+    st.header("☁️ Google Drive")
     drive_url = st.text_input("Paste a public Drive file or folder link")
     load_drive_btn = st.button("Load from Google Drive")
 
@@ -450,7 +495,7 @@ if pending_files and source_sig != st.session_state["processed_signature"]:
 
 # Show extracted document summary
 if st.session_state["doc_info"]:
-    with st.expander("Extracted Document Information", expanded=True):
+    with st.expander("📋 Extracted Document Information", expanded=True):
         st.dataframe(st.session_state["doc_info"], use_container_width=True)
         st.info(f"**Total Chunks Created:** {len(st.session_state['chunks'])}")
 
@@ -458,15 +503,7 @@ if st.session_state["doc_info"]:
 for msg in st.session_state["chat_history"]:
     with st.chat_message(msg["role"]):
         st.markdown(msg["content"])
-        if msg.get("sources"):
-            with st.expander("Retrieved Sources"):
-                for i, src in enumerate(msg["sources"], start=1):
-                    page_label = f"Page {src['page']}" if src["page"] is not None else "N/A"
-                    st.markdown(
-                        f"**{i}. {src['filename']}** — {page_label} "
-                        f"*(Hybrid: {src['score']:.2f} | Semantic: {src['semantic_score']:.2f} | Keyword: {src['keyword_score']:.2f})*"
-                    )
-                    st.code(src["text"], language=None)
+        render_sources(msg.get("sources", []), expanded=False)
 
 question = st.chat_input("Ask a question about your documents...")
 if question:
@@ -487,24 +524,21 @@ if question:
                     index=st.session_state["faiss_index"],
                     top_k=top_k,
                     alpha=alpha,
+                    min_semantic_score=min_semantic_score,
                 )
                 try:
                     answer = generate_answer(question, retrieved, selected_model)
                 except Exception as e:
                     answer = f"Error calling Groq API: {e}"
 
+                show_sources = bool(retrieved) and not is_answer_not_found(answer)
+                saved_sources = retrieved if show_sources else []
+
                 st.markdown(answer)
-                with st.expander(" Retrieved Sources", expanded=True):
-                    for i, src in enumerate(retrieved, start=1):
-                        page_label = f"Page {src['page']}" if src["page"] is not None else "N/A"
-                        st.markdown(
-                            f"**{i}. {src['filename']}** — {page_label} "
-                            f"*(Hybrid: {src['score']:.2f} | Semantic: {src['semantic_score']:.2f} | Keyword: {src['keyword_score']:.2f})*"
-                        )
-                        st.code(src["text"], language=None)
+                render_sources(saved_sources, expanded=True)
 
         st.session_state["chat_history"].append({
             "role": "assistant",
             "content": answer,
-            "sources": retrieved,
+            "sources": saved_sources,
         })
