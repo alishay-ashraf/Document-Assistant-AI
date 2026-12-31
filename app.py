@@ -380,11 +380,11 @@ def process_and_index_files(files_data: List[Tuple[str, bytes]], chunk_size: int
 # ---------------------------------------------------------------------------
 # Streamlit UI
 # ---------------------------------------------------------------------------
-st.title("📄 AI Document Assistant")
+st.title(" AI Document Assistant")
 st.caption("Upload PDF, DOCX, TXT, or MD files (or load from Google Drive) and ask questions using hybrid search + Groq.")
 
 with st.sidebar:
-    st.header("⚙️ Settings")
+    st.header(" Settings")
     selected_model = st.selectbox(
         "Groq Model",
         options=[
@@ -400,7 +400,7 @@ with st.sidebar:
     alpha = st.slider("Semantic vs. Keyword Weight", 0.0, 1.0, 0.65, 0.05)
 
     st.divider()
-    st.header("📂 Local Upload")
+    st.header(" Local Upload")
     uploaded_files = st.file_uploader(
         "Upload PDF, DOCX, TXT, or MD files",
         type=["pdf", "docx", "txt", "md"],
@@ -408,7 +408,7 @@ with st.sidebar:
     )
 
     st.divider()
-    st.header("☁️ Google Drive")
+    st.header(" Google Drive")
     drive_url = st.text_input("Paste a public Drive file or folder link")
     load_drive_btn = st.button("Load from Google Drive")
 
@@ -450,7 +450,7 @@ if pending_files and source_sig != st.session_state["processed_signature"]:
 
 # Show extracted document summary
 if st.session_state["doc_info"]:
-    with st.expander("📋 Extracted Document Information", expanded=True):
+    with st.expander("Extracted Document Information", expanded=True):
         st.dataframe(st.session_state["doc_info"], use_container_width=True)
         st.info(f"**Total Chunks Created:** {len(st.session_state['chunks'])}")
 
@@ -459,7 +459,7 @@ for msg in st.session_state["chat_history"]:
     with st.chat_message(msg["role"]):
         st.markdown(msg["content"])
         if msg.get("sources"):
-            with st.expander("🔎 Retrieved Sources"):
+            with st.expander("Retrieved Sources"):
                 for i, src in enumerate(msg["sources"], start=1):
                     page_label = f"Page {src['page']}" if src["page"] is not None else "N/A"
                     st.markdown(
@@ -494,7 +494,7 @@ if question:
                     answer = f"Error calling Groq API: {e}"
 
                 st.markdown(answer)
-                with st.expander("🔎 Retrieved Sources", expanded=True):
+                with st.expander(" Retrieved Sources", expanded=True):
                     for i, src in enumerate(retrieved, start=1):
                         page_label = f"Page {src['page']}" if src["page"] is not None else "N/A"
                         st.markdown(
