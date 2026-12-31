@@ -424,11 +424,11 @@ def render_sources(sources: List[Dict], expanded: bool = True):
 # ---------------------------------------------------------------------------
 # Streamlit UI
 # ---------------------------------------------------------------------------
-st.title("📄 AI Document Assistant")
+st.title(" AI Document Assistant")
 st.caption("Upload PDF, DOCX, TXT, or MD files (or load from Google Drive) and ask questions using hybrid search + Groq.")
 
 with st.sidebar:
-    st.header("⚙️ Settings")
+    st.header(" Settings")
     selected_model = st.selectbox(
         "Groq Model",
         options=[
@@ -445,7 +445,7 @@ with st.sidebar:
     min_semantic_score = st.slider("Min Semantic Relevance", 0.0, 0.8, MIN_RAW_SEMANTIC_SCORE, 0.05)
 
     st.divider()
-    st.header("📂 Local Upload")
+    st.header(" Local Upload")
     uploaded_files = st.file_uploader(
         "Upload PDF, DOCX, TXT, or MD files",
         type=["pdf", "docx", "txt", "md"],
@@ -495,7 +495,7 @@ if pending_files and source_sig != st.session_state["processed_signature"]:
 
 # Show extracted document summary
 if st.session_state["doc_info"]:
-    with st.expander("📋 Extracted Document Information", expanded=True):
+    with st.expander("Extracted Document Information", expanded=True):
         st.dataframe(st.session_state["doc_info"], use_container_width=True)
         st.info(f"**Total Chunks Created:** {len(st.session_state['chunks'])}")
 
