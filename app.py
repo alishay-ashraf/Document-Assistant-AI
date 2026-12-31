@@ -18,7 +18,7 @@ from sentence_transformers import SentenceTransformer
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
-st.set_page_config(page_title="AI Document Assistant", page_icon="📄", layout="wide")
+st.set_page_config(page_title="AI Document Assistant", layout="wide")
 
 EMBEDDING_MODEL_NAME = "all-MiniLM-L6-v2"
 DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
@@ -33,13 +33,14 @@ STOP_WORDS = {
     "those", "there", "their", "they", "them", "i", "me", "my", "you", "your",
 }
 
-NOT_FOUND_PHRASES = (
-    "not available in the provided documents",
-    "do not contain any information",
-    "does not contain any information",
-    "not mentioned in the provided documents",
-    "no information about",
-    "cannot answer this based on",
+NOT_FOUND_PATTERNS = (
+    r"not available in the provided documents",
+    r"do(?:es)? not contain (?:any )?information",
+    r"not mentioned in the provided documents",
+    r"no information (?:about|regarding|on|found)",
+    r"cannot answer this based on",
+    r"not found in the (?:provided )?(?:documents|context)",
+    r"not provided in the (?:documents|context)",
 )
 
 # ---------------------------------------------------------------------------
@@ -285,14 +286,14 @@ def hybrid_search(
 ) -> List[Dict]:
     """
     Combine semantic (FAISS) and keyword search scores.
-    Returns [] if no chunk meets the minimum semantic relevance threshold.
+    Strictly filters out chunks below min_semantic_score so random single-word
+    matches do not pull in irrelevant sources.
     """
     raw_sem_scores = semantic_search(query, model, index, len(chunks))
     raw_kw_scores = keyword_search(query, chunks)
 
     max_sem = max(raw_sem_scores.values(), default=0.0)
-    max_kw = max(raw_kw_scores.values(), default=0.0)
-    if max_sem < min_semantic_score and max_kw == 0.0:
+    if max_sem < min_semantic_score:
         return []
 
     sem_scores = _normalize_scores(raw_sem_scores)
@@ -302,7 +303,7 @@ def hybrid_search(
     for i, chunk in enumerate(chunks):
         raw_s = raw_sem_scores.get(i, 0.0)
         raw_k = raw_kw_scores.get(i, 0.0)
-        if raw_s < min_semantic_score and raw_k == 0.0:
+        if raw_s < min_semantic_score:
             continue
         final_score = alpha * sem_scores.get(i, 0.0) + (1 - alpha) * kw_scores.get(i, 0.0)
         combined.append({
@@ -322,7 +323,7 @@ def hybrid_search(
 def is_answer_not_found(answer: str) -> bool:
     """Detect whether the model indicated the information is missing from context."""
     ans_lower = answer.lower()
-    return any(phrase in ans_lower for phrase in NOT_FOUND_PHRASES)
+    return any(re.search(pattern, ans_lower) for pattern in NOT_FOUND_PATTERNS)
 
 
 def generate_answer(question: str, retrieved_chunks: List[Dict], model_name: str) -> str:
@@ -343,7 +344,7 @@ def generate_answer(question: str, retrieved_chunks: List[Dict], model_name: str
     system_prompt = (
         "You are a helpful AI Document Assistant. Answer the user's question using ONLY "
         "the provided document context below. If the answer is not present in the context, "
-        "explicitly state that the information is not available in the provided documents. "
+        "reply strictly with: 'The information is not available in the provided documents.' "
         "Be clear, concise, and accurate."
     )
 
@@ -424,11 +425,11 @@ def render_sources(sources: List[Dict], expanded: bool = True):
 # ---------------------------------------------------------------------------
 # Streamlit UI
 # ---------------------------------------------------------------------------
-st.title(" AI Document Assistant")
+st.title("AI Document Assistant")
 st.caption("Upload PDF, DOCX, TXT, or MD files (or load from Google Drive) and ask questions using hybrid search + Groq.")
 
 with st.sidebar:
-    st.header(" Settings")
+    st.header("Settings")
     selected_model = st.selectbox(
         "Groq Model",
         options=[
@@ -445,7 +446,7 @@ with st.sidebar:
     min_semantic_score = st.slider("Min Semantic Relevance", 0.0, 0.8, MIN_RAW_SEMANTIC_SCORE, 0.05)
 
     st.divider()
-    st.header(" Local Upload")
+    st.header("Local Upload")
     uploaded_files = st.file_uploader(
         "Upload PDF, DOCX, TXT, or MD files",
         type=["pdf", "docx", "txt", "md"],
@@ -453,7 +454,7 @@ with st.sidebar:
     )
 
     st.divider()
-    st.header("☁️ Google Drive")
+    st.header("Google Drive")
     drive_url = st.text_input("Paste a public Drive file or folder link")
     load_drive_btn = st.button("Load from Google Drive")
 
